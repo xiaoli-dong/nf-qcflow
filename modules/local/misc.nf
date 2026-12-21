@@ -12,17 +12,19 @@ process SEQKIT_STATS_SUMMARY {
 
     input:
     tuple val(meta), path(stats)
+    val platform
 
     output:
-    tuple val(meta), path("*_summary.tsv"), emit: summary
+    tuple val(meta), path("*.summary.tsv"), emit: summary
     tuple val("${task.process}"), val('python'), eval('python --version 2>&1 | sed -e "s/Python //g"'), emit: versions_python, topic: versions
 
     script:
     def prefix = task.ext.prefix ?: "${meta.id}"
+
     """
     seqstats_summary.py \\
         --input $stats \\
-        --output ${prefix}_summary.tsv
+        --output ${prefix}.${platform}.summary.tsv
     """
 }
 process READ_QCREPORT {

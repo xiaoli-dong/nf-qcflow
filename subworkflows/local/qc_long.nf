@@ -54,7 +54,7 @@ workflow QC_LONG {
         "tsv",
         "tsv",
     )
-    SEQKIT_STATS_SUMMARY_INPUT(CSVTK_CONCAT_STATS_INPUT.out.csv)
+    SEQKIT_STATS_SUMMARY_INPUT(CSVTK_CONCAT_STATS_INPUT.out.csv, "nanopore")
 
     /*
      * trim reads
@@ -126,7 +126,7 @@ workflow QC_LONG {
             "tsv",
         )
 
-        SEQKIT_STATS_SUMMARY_TRIMMED(CSVTK_CONCAT_STATS_TRIMMED.out.csv)
+        SEQKIT_STATS_SUMMARY_TRIMMED(CSVTK_CONCAT_STATS_TRIMMED.out.csv, "nanopore")
     }
     else {
         trimmed_reads = long_reads
@@ -170,7 +170,7 @@ workflow QC_LONG {
         "tsv",
     )
 
-    SEQKIT_STATS_SUMMARY_DEHOSTED(CSVTK_CONCAT_STATS_DEHOSTED.out.csv)
+    SEQKIT_STATS_SUMMARY_DEHOSTED(CSVTK_CONCAT_STATS_DEHOSTED.out.csv, "nanopore")
 
     /*
      * Taxonomic classification

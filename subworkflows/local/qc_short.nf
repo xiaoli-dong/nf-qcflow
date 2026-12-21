@@ -54,7 +54,8 @@ workflow QC_SHORT {
         "tsv",
         "tsv",
     )
-    SEQKIT_STATS_SUMMARY_INPUT(CSVTK_CONCAT_STATS_INPUT.out.csv)
+    CSVTK_CONCAT_STATS_INPUT.out.csv.view { "SEQKIT_STATS_SUMMARY_INPUT: ${it}" }
+    SEQKIT_STATS_SUMMARY_INPUT(CSVTK_CONCAT_STATS_INPUT.out.csv, "illumina")
 
     /*
      * trim reads
@@ -126,7 +127,7 @@ workflow QC_SHORT {
             "tsv",
         )
 
-        SEQKIT_STATS_SUMMARY_TRIMMED(CSVTK_CONCAT_STATS_TRIMMED.out.csv)
+        SEQKIT_STATS_SUMMARY_TRIMMED(CSVTK_CONCAT_STATS_TRIMMED.out.csv, "illumina")
     }
     else{
 
@@ -170,7 +171,7 @@ workflow QC_SHORT {
         "tsv",
     )
 
-    SEQKIT_STATS_SUMMARY_DEHOSTED(CSVTK_CONCAT_STATS_DEHOSTED.out.csv)
+    SEQKIT_STATS_SUMMARY_DEHOSTED(CSVTK_CONCAT_STATS_DEHOSTED.out.csv, "illumina")
 
     /*
      * Taxonomic classification
