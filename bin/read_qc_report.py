@@ -1,140 +1,188 @@
 #!/usr/bin/env python3
 
+"""
+read_qc_report.py
+
+Combine input and qc-stage SeqKit summaries into a read QC report.
+
+Input:
+    --input   SeqKit summary TSV for the input reads
+    --qc      SeqKit summary TSV for the qc reads
+              (after trimming and/or dehosting, whichever ran)
+
+Output:
+    --output  Read QC report CSV (comma-separated)
+
+Columns:
+    sample
+    platform
+    read_type
+    input_num_reads
+    input_total_bases
+    input_avg_len
+    qc_num_reads
+    qc_total_bases
+    qc_avg_len
+    qc_pct_of_input
+
+Missing values:
+    - Samples present in the input summary but absent from the qc summary
+      (e.g. filtered out because they had zero reads after QC) are kept
+      with qc counts = 0.
+    - Any numeric field that cannot be parsed is written as an empty
+      field (CSV missing-value convention).
+"""
+
 import argparse
-import pandas as pd
+import csv
+import sys
+from pathlib import Path
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Combine input and dehosted SeqKit summaries into a read QC report."
+        description="Combine input and qc-stage SeqKit summaries into a read QC report."
     )
     parser.add_argument("--input", required=True, help="Input SeqKit summary TSV")
-    parser.add_argument(
-        "--trimmed",
-        required=False,
-        default=None,
-        help="Trimmed SeqKit summary TSV (optional; not included in report)",
-    )
-    parser.add_argument("--dehosted", required=True, help="Dehosted SeqKit summary TSV")
-    parser.add_argument("-o", "--output", required=True, help="Output read QC report TSV")
+    parser.add_argument("--qc", required=True, help="QC-stage SeqKit summary TSV")
+    parser.add_argument("-o", "--output", required=True, help="Output read QC report CSV")
     return parser.parse_args()
 
 
+def detect_delimiter(path):
+    with open(path, "r", newline="", encoding="utf-8-sig") as fh:
+        first = fh.readline()
+    return "\t" if "\t" in first else ","
+
+
 def read_summary(path):
-    return pd.read_csv(path, sep="\t")
+    delimiter = detect_delimiter(path)
+    with open(path, "r", newline="", encoding="utf-8-sig") as fh:
+        return list(csv.DictReader(fh, delimiter=delimiter))
 
 
-def validate_unique_samples(df, name):
-    if df["sample"].duplicated().any():
-        duplicates = df.loc[df["sample"].duplicated(), "sample"].astype(str).unique()
-        raise ValueError(
-            f"Duplicate sample(s) found in {name} summary: "
-            f"{', '.join(duplicates)}"
-        )
+def validate_unique_samples(rows, name):
+    seen = set()
+    for i, row in enumerate(rows, start=2):
+        key = (row.get("sample", "").strip(), row.get("platform", "").strip())
+        if key in seen:
+            raise ValueError(
+                f"Duplicate (sample, platform) in {name} summary: "
+                f"sample={key[0]} platform={key[1]} (row {i})"
+            )
+        seen.add(key)
+
+
+def to_int(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def to_float(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def main():
     args = parse_args()
 
-    input_df = read_summary(args.input)
-    dehosted_df = read_summary(args.dehosted)
+    input_rows = read_summary(args.input)
+    qc_rows = read_summary(args.qc)
 
-    validate_unique_samples(input_df, "input")
-    validate_unique_samples(dehosted_df, "dehosted")
+    validate_unique_samples(input_rows, "input")
+    validate_unique_samples(qc_rows, "qc")
 
-    if args.trimmed is not None:
-        trimmed_df = read_summary(args.trimmed)
-        validate_unique_samples(trimmed_df, "trimmed")
+    # Index qc rows by (sample, platform)
+    qc_by_key = {}
+    for row in qc_rows:
+        key = (row.get("sample", "").strip(), row.get("platform", "").strip())
+        qc_by_key[key] = row
 
-    # Rename stage-specific columns
-    input_df = input_df.rename(
-        columns={
-            "num_reads": "input_num_reads",
-            "total_bases": "input_total_bases",
-            "min_len": "input_min_len",
-            "avg_len": "input_avg_len",
-            "max_len": "input_max_len",
-        }
-    )
+    # Build report rows from the input rows (input is the base)
+    report_rows = []
 
-    dehosted_df = dehosted_df.rename(
-        columns={
-            "num_reads": "dehosted_num_reads",
-            "total_bases": "dehosted_total_bases",
-            "min_len": "dehosted_min_len",
-            "avg_len": "dehosted_avg_len",
-            "max_len": "dehosted_max_len",
-        }
-    )
+    for inp in input_rows:
+        sample = inp.get("sample", "").strip()
+        platform = inp.get("platform", "").strip()
+        read_type = inp.get("read_type", "").strip()
 
-    input_cols = [
+        input_num_reads = to_int(inp.get("num_reads"))
+        input_total_bases = to_int(inp.get("total_bases"))
+        input_avg_len = to_float(inp.get("avg_len"))
+
+        qc = qc_by_key.get((sample, platform))
+
+        if qc is not None:
+            qc_num_reads = to_int(qc.get("num_reads"))
+            qc_total_bases = to_int(qc.get("total_bases"))
+            qc_avg_len = to_float(qc.get("avg_len"))
+        else:
+            # Sample filtered out at qc stage -> 0 reads
+            qc_num_reads = 0
+            qc_total_bases = 0
+            qc_avg_len = 0.00
+
+        # QC percentage of input
+        if input_num_reads and input_num_reads > 0:
+            qc_pct_of_input = round(qc_num_reads / input_num_reads * 100, 2)
+        else:
+            qc_pct_of_input = 0.00
+
+        report_rows.append({
+            "sample": sample,
+            "platform": platform,
+            "read_type": read_type,
+            "input_num_reads": input_num_reads if input_num_reads is not None else "",
+            "input_total_bases": input_total_bases if input_total_bases is not None else "",
+            "input_avg_len": round(input_avg_len, 2) if input_avg_len is not None else "",
+            "qc_num_reads": qc_num_reads,
+            "qc_total_bases": qc_total_bases,
+            "qc_avg_len": round(qc_avg_len, 2) if qc_avg_len is not None else "",
+            "qc_pct_of_input": qc_pct_of_input,
+        })
+
+    # Sort by sample, then platform
+    report_rows.sort(key=lambda r: (r["sample"], r["platform"]))
+
+    fieldnames = [
         "sample",
         "platform",
         "read_type",
         "input_num_reads",
         "input_total_bases",
         "input_avg_len",
+        "qc_num_reads",
+        "qc_total_bases",
+        "qc_avg_len",
+        "qc_pct_of_input",
     ]
 
-    dehosted_cols = [
-        "sample",
-        "dehosted_num_reads",
-        "dehosted_total_bases",
-        "dehosted_avg_len",
-    ]
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Left join from input: all input samples are kept.
-    # Samples with no dehosted row (e.g. filtered out because they had
-    # zero reads after dehosting) are kept with dehosted counts = 0.
-    report = input_df[input_cols].merge(
-        dehosted_df[dehosted_cols],
-        on="sample",
-        how="left",
-        validate="one_to_one",
-    )
-
-    report["dehosted_num_reads"] = report["dehosted_num_reads"].fillna(0)
-    report["dehosted_total_bases"] = report["dehosted_total_bases"].fillna(0)
-    report["dehosted_avg_len"] = report["dehosted_avg_len"].fillna(0)
-
-    # Ensure all input samples are present (input is the base)
-    if report["input_num_reads"].isna().any():
-        missing = report.loc[report["input_num_reads"].isna(), "sample"]
-        raise ValueError(
-            "Samples are missing from input QC summary: "
-            + ", ".join(missing.astype(str))
+    with out_path.open("w", newline="", encoding="utf-8") as out_fh:
+        writer = csv.DictWriter(
+            out_fh,
+            fieldnames=fieldnames,
+            delimiter=",",
+            lineterminator="\n",
         )
+        writer.writeheader()
+        writer.writerows(report_rows)
 
-    # Calculate read retention percentage relative to input
-    report["dehosted_pct_of_input"] = (
-        report["dehosted_num_reads"]
-        / report["input_num_reads"].replace(0, float("nan"))
-        * 100
-    ).round(1)
-    report["dehosted_pct_of_input"] = report["dehosted_pct_of_input"].fillna(0)
-
-    # Round average lengths
-    report["input_avg_len"] = report["input_avg_len"].round(1)
-    report["dehosted_avg_len"] = report["dehosted_avg_len"].round(1)
-
-    # Final column order
-    report = report[
-        [
-            "sample",
-            "platform",
-            "read_type",
-            "input_num_reads",
-            "input_total_bases",
-            "input_avg_len",
-            "dehosted_num_reads",
-            "dehosted_total_bases",
-            "dehosted_avg_len",
-            "dehosted_pct_of_input",
-        ]
-    ]
-
-    report.to_csv(args.output, sep="\t", index=False)
+    print(
+        f"Wrote {len(report_rows)} rows -> {args.output}",
+        file=sys.stderr,
+    )
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)

@@ -47,7 +47,7 @@ workflow QC_SHORT {
     CSVTK_CONCAT_STATS_INPUT(
         SEQKIT_STATS_INPUT.out.stats.map { _cfg, stats -> stats }.collect().map { files ->
             tuple(
-                [id: "seqstats.input_illumina"],
+                [id: "seqstats_input.illumina"],
                 files,
             )
         },
@@ -119,7 +119,7 @@ workflow QC_SHORT {
         CSVTK_CONCAT_STATS_TRIMMED(
             SEQKIT_STATS_TRIMMED.out.stats.map { _cfg, stats -> stats }.collect().map { files ->
                 tuple(
-                    [id: "seqstats.trimmed_illumina"],
+                    [id: "seqstats_trimmed.illumina"],
                     files,
                 )
             },
@@ -129,79 +129,103 @@ workflow QC_SHORT {
 
         SEQKIT_STATS_SUMMARY_TRIMMED(CSVTK_CONCAT_STATS_TRIMMED.out.csv, "illumina")
     }
-    else{
+    else {
 
         trimmed_reads = short_reads
     }
-    /*
-     * Host removal
-     */
-
-    trimmed_reads
-        .combine(channel.value(params.deacon_refdb))
-        .map { meta, fastqs, refdb -> [meta, refdb, fastqs] }
-        .set { ch_input_deacon }
-
-    DEACON_FILTER(ch_input_deacon)
-
 
     /*
-     * Remove zero-size / empty dehosted FASTQ files
+     * Host removal (dehosting) — can be skipped via params.skip_dehost
      */
 
-    DEACON_FILTER.out.fastq_filtered
-        .filter { _meta, reads ->
-            def readsList = reads instanceof List ? reads : [reads]
-            readsList.every { f -> f != null && f.exists() && f.size() > 0 } && readsList.sum { f -> f.countFastq() } > 0
-        }
-        .set { qcreads }
+    if (!params.skip_dehost) {
 
-    FASTQC_DEHOSTED(qcreads)
+        trimmed_reads
+            .combine(channel.value(params.deacon_refdb))
+            .map { meta, fastqs, refdb -> [meta, refdb, fastqs] }
+            .set { ch_input_deacon }
 
-    SEQKIT_STATS_DEHOSTED(qcreads)
+        DEACON_FILTER(ch_input_deacon)
 
-    CSVTK_CONCAT_STATS_DEHOSTED(
-        SEQKIT_STATS_DEHOSTED.out.stats.map { _cfg, stats -> stats }.collect().map { files ->
-            tuple(
-                [id: "seqstats.dehosted_illumina"],
-                files,
-            )
-        },
-        "tsv",
-        "tsv",
-    )
+        /*
+         * Remove zero-size / empty dehosted FASTQ files
+         */
 
-    SEQKIT_STATS_SUMMARY_DEHOSTED(CSVTK_CONCAT_STATS_DEHOSTED.out.csv, "illumina")
+        DEACON_FILTER.out.fastq_filtered
+            .filter { _meta, reads ->
+                def readsList = reads instanceof List ? reads : [reads]
+                readsList.every { f -> f != null && f.exists() && f.size() > 0 } && readsList.sum { f -> f.countFastq() } > 0
+            }
+            .set { qcreads }
+
+        FASTQC_DEHOSTED(qcreads)
+
+        SEQKIT_STATS_DEHOSTED(qcreads)
+
+        CSVTK_CONCAT_STATS_DEHOSTED(
+            SEQKIT_STATS_DEHOSTED.out.stats.map { _cfg, stats -> stats }.collect().map { files ->
+                tuple(
+                    [id: "seqstats_dehosted.illumina"],
+                    files,
+                )
+            },
+            "tsv",
+            "tsv",
+        )
+
+        SEQKIT_STATS_SUMMARY_DEHOSTED(CSVTK_CONCAT_STATS_DEHOSTED.out.csv, "illumina")
+    }
+    else {
+        // Dehosting skipped: qcreads = trimmed_reads
+        qcreads = trimmed_reads
+    }
 
     /*
-     * Taxonomic classification
+     * Resolve the qc-stage summary channel.
+     *   qc = dehosted (if dehosting ran)
+     *   else trimmed (if trimming ran)
+     *   else input
+     */
+    ch_qc_summary = (!params.skip_dehost)
+        ? SEQKIT_STATS_SUMMARY_DEHOSTED.out.summary
+        : (!params.skip_trimmer_short)
+            ? SEQKIT_STATS_SUMMARY_TRIMMED.out.summary
+            : SEQKIT_STATS_SUMMARY_INPUT.out.summary
+
+    /*
+     * Taxonomic classification — can be skipped via params.skip_kraken
      */
 
-    KRAKEN2_KRAKEN2(qcreads, params.kraken2_db, false, true)
-    //ch_software_versions = ch_software_versions.mix(KRAKEN2_KRAKEN2.out.versions)
+    if (!params.skip_kraken) {
 
-    BRACKEN_BRACKEN(KRAKEN2_KRAKEN2.out.report, params.kraken2_db)
-    BRACKEN_GETTOPMATCHES(BRACKEN_BRACKEN.out.reports)
-    CSVTK_CONCAT_TOPMATCHES(
-        BRACKEN_GETTOPMATCHES.out.csv.map { _meta, csv -> csv }.collect().map { csvs ->
-            tuple([id: "reads.topmatches_illumina"], csvs)
-        },
-        'csv',
-        'csv',
-    )
-    // 3. Sort by Sample (col 1) then Platform (col 2)
-    CSVTK_SORT(CSVTK_CONCAT_TOPMATCHES.out.csv, 'csv', 'csv')
+        KRAKEN2_KRAKEN2(qcreads, params.kraken2_db, false, true)
+        //ch_software_versions = ch_software_versions.mix(KRAKEN2_KRAKEN2.out.versions)
+
+        BRACKEN_BRACKEN(KRAKEN2_KRAKEN2.out.report, params.kraken2_db)
+        BRACKEN_GETTOPMATCHES(BRACKEN_BRACKEN.out.reports)
+        CSVTK_CONCAT_TOPMATCHES(
+            BRACKEN_GETTOPMATCHES.out.csv.map { _meta, csv -> csv }.collect().map { csvs ->
+                tuple([id: "reads.topmatches_illumina"], csvs)
+            },
+            'csv',
+            'csv',
+        )
+        // 3. Sort by Sample (col 1) then Platform (col 2)
+        CSVTK_SORT(CSVTK_CONCAT_TOPMATCHES.out.csv, 'csv', 'csv')
+
+        ch_report_topmatches = CSVTK_SORT.out.sorted
+    }
+    else {
+        // Kraken2/Bracken skipped: no topmatches report
+        ch_report_topmatches = channel.empty()
+    }
 
     READ_QCREPORT(
         "illumina",
-
         SEQKIT_STATS_SUMMARY_INPUT.out.summary.map { meta, summary ->
             summary
         },
-        SEQKIT_STATS_SUMMARY_TRIMMED.out.summary.map { meta, summary ->
-            summary
-        },
-        SEQKIT_STATS_SUMMARY_DEHOSTED.out.summary.map { meta, summary ->
+        ch_qc_summary.map { meta, summary ->
             summary
         },
     )
@@ -209,5 +233,5 @@ workflow QC_SHORT {
     emit:
     qcreads
     report_qc = READ_QCREPORT.out.csv
-    report_topmatches = CSVTK_SORT.out.sorted
+    report_topmatches = ch_report_topmatches
 }
